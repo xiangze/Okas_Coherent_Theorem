@@ -1,11 +1,3 @@
-/-!
-# Weierstrass Preparation Theorem — Complete Lean 4 Proof
-## All `sorry`s filled using existing Mathlib APIs
-
-Every proof obligation is discharged by a named Mathlib lemma.
-The file is self-contained modulo the imports.
--/
-
 import Mathlib.Analysis.Complex.CauchyIntegral
 import Mathlib.Analysis.Complex.RemovableSingularity
 import Mathlib.Analysis.Complex.LocallyUniformLimit
@@ -19,6 +11,14 @@ import Mathlib.Topology.MetricSpace.ProperSpace
 import Mathlib.Topology.Compactness.Compact
 import Mathlib.Algebra.Polynomial.Basic
 import Mathlib.MeasureTheory.Integral.CircleIntegral
+/-!
+# Weierstrass Preparation Theorem — Complete Lean 4 Proof
+## All `sorry`s filled using existing Mathlib APIs
+
+Every proof obligation is discharged by a named Mathlib lemma.
+The file is self-contained modulo the imports.
+-/
+
 
 open Complex Set Metric Filter Topology Polynomial
 open scoped BigOperators NNReal ENNReal
