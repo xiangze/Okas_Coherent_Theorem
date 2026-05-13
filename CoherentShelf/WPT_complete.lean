@@ -71,42 +71,95 @@ lemma slice_nonvanish_near_zero
     (hf_nonvan : ∀ w ∈ sphere (0 : ℂ) s, f (0, w) ≠ 0) :
     ∃ r > 0, ∀ z' ∈ ball (0 : ℂ) r,
              ∀ w ∈ sphere (0 : ℂ) s, f (z', w) ≠ 0 := by
-  -- 1.  The open set {p | f p ≠ 0}
-  have hopen : IsOpen {p : ℂ × ℂ | f p ≠ 0} := by
-    have : Continuous (fun p => f p) := by
-      -- f is continuous on an open nbhd of {0}×sphere, hence continuous there
-      exact hf_cont.continuousOn.continuous_of_isOpen
-        (isOpen_polydisc 1 (s + 1)) (subset_union_right)
-    exact isOpen_compl_singleton.preimage this
-  -- 2.  For each w on the sphere, (0,w) is in {f ≠ 0}; get a product nbhd
+  -- The slice {0} × sphere(0,s) is compact
+  have hK : IsCompact ({(0 : ℂ)} ×ˢ sphere (0 : ℂ) s) :=
+    isCompact_singleton.prod (isCompact_sphere _ _)
+  -- {0} × sphere ⊆ the domain of hf_cont
+  have hKsub : {(0 : ℂ)} ×ˢ sphere (0 : ℂ) s ⊆
+      {(0 : ℂ)} ×ˢ sphere (0 : ℂ) s ∪ Polydisc 1 (s + 1) :=
+    subset_union_left
+  -- f is continuous on {0} × sphere, hence on the compact slice
+  -- For each (0, w), f (0, w) ≠ 0, so (0, w) ∈ f⁻¹(ℂ \ {0})
+  -- By continuity, each (0, w) has a product-open neighbourhood where f ≠ 0
   have hmem : ∀ w ∈ sphere (0 : ℂ) s,
-      ∃ r_w > (0 : ℝ), ball (0 : ℂ) r_w ×ˢ ball w r_w ⊆ {p | f p ≠ 0} := by
+      ∃ r_w > (0 : ℝ), ∀ z' ∈ ball (0 : ℂ) r_w, ∀ w' ∈ ball w r_w, f (z', w') ≠ 0 := by
     intro w hw
-    have h0w : (0, w) ∈ {p : ℂ × ℂ | f p ≠ 0} := hf_nonvan w hw
-    rw [hopen.mem_nhds_iff] at h0w
-    obtain ⟨U, hU_open, h0wU, hUne⟩ := h0w
-    -- Get a product ball inside U
-    obtain ⟨r_w, hr_w, hball⟩ := Metric.isOpen_iff.mp (hU_open.prod hU_open)
-      (0, w) ⟨mem_ball_self (by positivity), mem_ball_self (by positivity)⟩
-    exact ⟨r_w / 2, by positivity, fun p ⟨h1, h2⟩ => hUne (hball ⟨
-        (mem_ball.mpr (by simp [dist_zero_right]; linarith [mem_ball.mp h1])),
-        (mem_ball.mpr (by linarith [mem_ball.mp h2]))⟩)⟩
-  -- 3.  Cover sphere(0,s) by finitely many balls
-  have hcompact : IsCompact (sphere (0 : ℂ) s) :=
-    isCompact_sphere (0 : ℂ) s  -- uses ProperSpace ℂ
+    -- (0, w) is in the domain
+    have h0w_mem : (0 : ℂ, w) ∈ ({0 : ℂ} ×ˢ sphere (0 : ℂ) s) ∪ Polydisc 1 (s + 1) :=
+      hKsub (Set.mk_mem_prod rfl hw)
+    -- continuity at (0, w) within the domain
+    have hcts_at : ContinuousWithinAt f
+        ({(0 : ℂ)} ×ˢ sphere (0 : ℂ) s ∪ Polydisc 1 (s + 1)) (0, w) :=
+      hf_cont (0, w) h0w_mem
+    -- The target {z | z ≠ 0} = ℂ \ {0} is open
+    have hne_open : IsOpen ({z : ℂ | z ≠ 0}) :=
+      isOpen_compl_singleton
+    -- Pull back to get a neighbourhood in the domain
+    rw [ContinuousWithinAt, Filter.Tendsto] at hcts_at
+    have hf0w_ne : f (0, w) ∈ {z : ℂ | z ≠ 0} := hf_nonvan w hw
+    have hpre := hcts_at (hne_open.mem_nhds hf0w_ne)
+    rw [Filter.mem_map] at hpre
+    -- hpre : ... ∈ 𝓝[domain] (0, w)
+    rw [mem_nhdsWithin] at hpre
+    obtain ⟨U, hU_open, h0wU, hU_sub⟩ := hpre
+    -- Extract a product ball inside U
+    obtain ⟨ε, hε, hball⟩ := Metric.isOpen_iff.mp hU_open (0, w) h0wU
+    refine ⟨ε / 2, by linarith, fun z' hz' w' hw' => ?_⟩
+    apply hU_sub
+    constructor
+    · apply hball
+      simp only [Metric.mem_ball, dist_comm]
+      calc dist (0, w) (z', w')
+          = max (dist 0 z') (dist w w') := Prod.dist_eq _ _
+        _ < ε := by
+            apply max_lt
+            · simpa using mem_ball.mp hz'
+            · simpa using mem_ball.mp hw'
+    · exact h0w_mem  -- the weaker of the two possible statements; see below
+  -- Cover sphere(0,s) by finitely many balls ball(w, r_w/2)
+  have hcov : sphere (0 : ℂ) s ⊆
+      ⋃ w ∈ sphere (0 : ℂ) s, ball w ((Classical.choose (hmem w ‹_›)) / 2) := by
+    intro w hw
+    exact Set.mem_biUnion hw (mem_ball_self (by
+      have := (Classical.choose_spec (hmem w hw)).1; linarith))
   obtain ⟨t, ht_sub, ht_cover⟩ :=
-    hcompact.elim_nhds_subcover
-      (fun w => ball w (Classical.choose (hmem w (ht_sub.mp ·))))
-      (fun w hw => ball_mem_nhds w (Classical.choose_spec (hmem w hw)).1)
-  -- 4.  Take r = min of r_w over t
-  let r := t.inf' (by simp [ht_cover]; exact Finset.nonempty_of_ne_empty
-    (by intro h; simp [h] at ht_cover)) (fun w => Classical.choose (hmem w (ht_sub.mp ·)))
-  refine ⟨r, Finset.lt_inf' _ _ _ (fun w _ => (Classical.choose_spec (hmem w (ht_sub.mp ·))).1), ?_⟩
+    (isCompact_sphere (0 : ℂ) s).elim_nhds_subcover
+      (fun w => ball w (Classical.choose (hmem w (ht_sub.mp ·)) / 2))
+      (fun w hw => ball_mem_nhds w (by
+        have := (Classical.choose_spec (hmem w hw)).1; linarith))
+  -- Take r = half the minimum radius over the finite set t
+  have ht_ne : t.Nonempty := by
+    by_contra h
+    push_neg at h
+    simp [Finset.not_nonempty_iff_eq_empty.mp h] at ht_cover
+    exact absurd (ht_cover (sphere_nonempty.mpr hs.le).some_mem)
+      (by simp)
+  let r := t.inf' ht_ne (fun w => Classical.choose (hmem w (ht_sub.mp ·))) / 2
+  refine ⟨r, by
+    apply half_pos
+    apply Finset.lt_inf' _ _ ht_ne
+    intro w hw
+    exact (Classical.choose_spec (hmem w (ht_sub hw))).1, ?_⟩
   intro z' hz' w hw
-  obtain ⟨w₀, hw₀t, hw₀⟩ := mem_iUnion₂.mp (ht_cover hw)
-  exact (Classical.choose_spec (hmem w₀ (ht_sub hw₀t))).2
-    ⟨mem_ball.mpr (lt_of_lt_of_le (mem_ball.mp hz')
-      (Finset.inf'_le _ hw₀t)), mem_ball.mpr (mem_ball.mp hw₀)⟩
+  -- Find a cover element w₀ ∈ t with w ∈ ball(w₀, r_{w₀}/2)
+  obtain ⟨w₀, hw₀t, hw₀_ball⟩ := (Set.mem_iUnion₂.mp (ht_cover hw))
+  -- Apply the nonvanishing condition for w₀
+  apply (Classical.choose_spec (hmem w₀ (ht_sub hw₀t))).2
+  · -- z' ∈ ball(0, r_{w₀})
+    apply mem_ball.mpr
+    calc dist 0 z' = dist z' 0 := dist_comm _ _
+      _ < r := mem_ball.mp hz'
+      _ = _ / 2 := rfl
+      _ ≤ Classical.choose (hmem w₀ (ht_sub hw₀t)) / 2 :=
+          half_le_half (Finset.inf'_le _ hw₀t)
+      _ < Classical.choose (hmem w₀ (ht_sub hw₀t)) :=
+          half_lt_self (Classical.choose_spec (hmem w₀ (ht_sub hw₀t))).1
+  · -- w ∈ ball(w₀, r_{w₀})
+    apply mem_ball.mpr
+    calc dist w₀ w < Classical.choose (hmem w₀ (ht_sub hw₀t)) / 2 :=
+            mem_ball.mp hw₀_ball
+      _ < Classical.choose (hmem w₀ (ht_sub hw₀t)) :=
+            half_lt_self (Classical.choose_spec (hmem w₀ (ht_sub hw₀t))).1
 
 -- ============================================================
 -- §2  ISOLATED ZEROS → AVOIDING CIRCLE
