@@ -165,18 +165,150 @@ lemma poly_sum_vanish_everywhere
   have hc := poly_sum_eq_zero_of_vanish_on_ball hs hvan
   intro w; simp [hc]
 
-/-- Key lemma for uniqueness: if `u·P = v·Q` on a polydisc with `u`, `v`
-    nonvanishing holomorphic units, then `P = Q` on `ball(0,s')`.
+/-! ### §4a  Roots stay inside `ball(0,s)` for small `z'`
 
-    The standard proof uses either:
-    1. The **argument principle** to show all `d` roots of `Q(z',·)` lie inside
-       `ball(0,s')`, then the polynomial identity principle (a degree `< d`
-       polynomial vanishing at `d` points is zero), or
-    2. The **Weierstrass Division Theorem** (`f = q·P + r` uniquely with
-       `deg_w(r) < d`), which implies `P = Q` by comparing two divisions.
+Since every coefficient is continuous and vanishes at `0`, for `z'` near `0`
+we have `‖c_k(z')‖ < s^(d-k)/(d+1)`.  Then for `‖w‖ ≥ s`,
+`‖∑ c_k w^k‖ ≤ d·‖w‖^d/(d+1) < ‖w‖^d`, so `P(z',w) ≠ 0`. -/
+lemma WPoly.eval_ne_zero_of_small {d : ℕ} {r s : ℝ} (hr : 0 < r) (hs : 0 < s)
+    (P : WPoly d r) :
+    ∃ δ > 0, ∀ z' ∈ ball (0 : ℂ) δ, ∀ w : ℂ, s ≤ ‖w‖ → P.eval z' w ≠ 0 := by
+  have hev : ∀ᶠ z' in 𝓝 (0 : ℂ), ∀ k : Fin d,
+      ‖P.coeff k z'‖ < s ^ (d - (k : ℕ)) / ((d : ℝ) + 1) := by
+    refine Filter.eventually_all.2 fun k => ?_
+    have hc : ContinuousAt (P.coeff k) 0 :=
+      (P.coeff_hol k).continuousOn.continuousAt (ball_mem_nhds 0 hr)
+    have hpos : (0 : ℝ) < s ^ (d - (k : ℕ)) / ((d : ℝ) + 1) := by positivity
+    filter_upwards [hc.eventually_mem (ball_mem_nhds (P.coeff k 0) hpos)] with z hz
+    simpa [P.coeff_zero k] using hz
+  obtain ⟨δ, hδ, hball⟩ := Metric.eventually_nhds_iff_ball.mp hev
+  refine ⟨δ, hδ, fun z' hz' w hw => ?_⟩
+  have hc := hball z' hz'
+  have hterm : ∀ k : Fin d,
+      ‖P.coeff k z' * w ^ (k : ℕ)‖ ≤ ‖w‖ ^ d / ((d : ℝ) + 1) := by
+    intro k
+    have hk : (k : ℕ) ≤ d := k.isLt.le
+    rw [norm_mul, norm_pow]
+    calc ‖P.coeff k z'‖ * ‖w‖ ^ (k : ℕ)
+        ≤ (s ^ (d - (k : ℕ)) / ((d : ℝ) + 1)) * ‖w‖ ^ (k : ℕ) := by
+          gcongr; exact (hc k).le
+      _ ≤ (‖w‖ ^ (d - (k : ℕ)) / ((d : ℝ) + 1)) * ‖w‖ ^ (k : ℕ) := by gcongr
+      _ = ‖w‖ ^ d / ((d : ℝ) + 1) := by
+          rw [div_mul_eq_mul_div, ← pow_add, Nat.sub_add_cancel hk]
+  have hsum : ‖∑ k : Fin d, P.coeff k z' * w ^ (k : ℕ)‖ < ‖w‖ ^ d := by
+    have hwpos : (0 : ℝ) < ‖w‖ ^ d := pow_pos (lt_of_lt_of_le hs hw) d
+    calc ‖∑ k : Fin d, P.coeff k z' * w ^ (k : ℕ)‖
+        ≤ ∑ k : Fin d, ‖P.coeff k z' * w ^ (k : ℕ)‖ := norm_sum_le _ _
+      _ ≤ ∑ _k : Fin d, ‖w‖ ^ d / ((d : ℝ) + 1) :=
+          Finset.sum_le_sum fun k _ => hterm k
+      _ = (d : ℝ) * (‖w‖ ^ d / ((d : ℝ) + 1)) := by simp
+      _ < ‖w‖ ^ d := by
+          rw [← mul_div_assoc, div_lt_iff₀ (by positivity)]
+          nlinarith
+  intro h0
+  have h0' : w ^ d + ∑ k : Fin d, P.coeff k z' * w ^ (k : ℕ) = 0 := h0
+  have h1 := congrArg norm (eq_neg_of_add_eq_zero_left h0')
+  rw [norm_pow, norm_neg] at h1
+  linarith
 
-    Both the argument principle and the Weierstrass Division Theorem are
-    currently absent from Mathlib, so this lemma remains as `sorry`. -/
+/-! ### §4b  Polynomial roots ↔ analytic vanishing order -/
+
+/-- For a nonzero complex polynomial, the analytic order of `w ↦ p(w)` at `a`
+    equals the root multiplicity of `a`. -/
+lemma Polynomial.analyticOrderAt_eval_eq_rootMultiplicity
+    {p : Polynomial ℂ} (hp : p ≠ 0) (a : ℂ) :
+    analyticOrderAt (fun w => p.eval w) a = p.rootMultiplicity a := by
+  obtain ⟨g, hpg, hndvd⟩ := p.exists_eq_pow_rootMultiplicity_mul_and_not_dvd hp a
+  have hga : g.eval a ≠ 0 := fun h => hndvd (Polynomial.dvd_iff_isRoot.mpr h)
+  generalize p.rootMultiplicity a = m at hpg ⊢
+  subst hpg
+  have hfun : (fun w => ((Polynomial.X - Polynomial.C a) ^ m * g).eval w) =
+      ((· - a) ^ m) * (fun w => g.eval w) := by
+    funext w; simp
+  rw [hfun, analyticOrderAt_mul (by fun_prop) (g.differentiable.analyticAt a),
+    analyticOrderAt_centeredMonomial, analyticOrderAt_eq_zero.mpr (Or.inr hga), add_zero]
+
+/-- Two monic complex polynomials whose roots all lie in an open set `U`, and
+    which differ on `U` by a nonvanishing holomorphic factor, are equal. -/
+lemma Polynomial.eq_of_eq_mul_unit {p q : Polynomial ℂ} (hp : p.Monic) (hq : q.Monic)
+    {U : Set ℂ} (hU : IsOpen U)
+    (hpU : ∀ a, p.IsRoot a → a ∈ U) (hqU : ∀ a, q.IsRoot a → a ∈ U)
+    {h : ℂ → ℂ} (hh : DifferentiableOn ℂ h U) (hh0 : ∀ w ∈ U, h w ≠ 0)
+    (hpq : ∀ w ∈ U, p.eval w = h w * q.eval w) : p = q := by
+  classical
+  have hmult : ∀ a, p.rootMultiplicity a = q.rootMultiplicity a := by
+    intro a
+    by_cases ha : a ∈ U
+    · have hUa : U ∈ 𝓝 a := hU.mem_nhds ha
+      have hev : (fun w => p.eval w) =ᶠ[𝓝 a] (h * fun w => q.eval w) :=
+        Filter.eventually_of_mem hUa fun w hw => hpq w hw
+      have key := analyticOrderAt_congr hev
+      rw [analyticOrderAt_mul (hh.analyticAt hUa) (q.differentiable.analyticAt a),
+        analyticOrderAt_eq_zero.mpr (Or.inr (hh0 a ha)), zero_add,
+        Polynomial.analyticOrderAt_eval_eq_rootMultiplicity hp.ne_zero,
+        Polynomial.analyticOrderAt_eval_eq_rootMultiplicity hq.ne_zero] at key
+      exact_mod_cast key
+    · rw [Polynomial.rootMultiplicity_eq_zero (fun h' => ha (hpU a h')),
+        Polynomial.rootMultiplicity_eq_zero (fun h' => ha (hqU a h'))]
+  have hroots : p.roots = q.roots :=
+    Multiset.ext.mpr fun a => by rw [Polynomial.count_roots, Polynomial.count_roots, hmult]
+  rw [(IsAlgClosed.splits p).eq_prod_roots_of_monic hp,
+    (IsAlgClosed.splits q).eq_prod_roots_of_monic hq, hroots]
+
+/-- The fibre `w ↦ P(z',w)` as a genuine polynomial. -/
+def WPoly.toPoly {d : ℕ} {r : ℝ} (P : WPoly d r) (z' : ℂ) : Polynomial ℂ :=
+  Polynomial.X ^ d + ∑ k : Fin d, Polynomial.C (P.coeff k z') * Polynomial.X ^ (k : ℕ)
+
+lemma WPoly.toPoly_monic {d : ℕ} {r : ℝ} (P : WPoly d r) (z' : ℂ) :
+    (P.toPoly z').Monic :=
+  Polynomial.monic_X_pow_add (Polynomial.degree_sum_fin_lt (fun k => P.coeff k z'))
+
+lemma WPoly.eval_toPoly {d : ℕ} {r : ℝ} (P : WPoly d r) (z' w : ℂ) :
+    (P.toPoly z').eval w = P.eval z' w := by
+  simp [WPoly.toPoly, WPoly.eval, Polynomial.eval_finset_sum]
+
+/-- Fibrewise uniqueness: if both `P(z',·)` and `Q(z',·)` have no zeros on
+    `‖w‖ ≥ s` and `u·P = v·Q` on `ball(0,s)` with `u, v` nonvanishing
+    holomorphic, then `P(z',·) = Q(z',·)`. -/
+lemma WPoly.eval_eq_of_unit_eq_fiber {d : ℕ} {r s : ℝ}
+    (P Q : WPoly d r) (z' : ℂ)
+    (hPout : ∀ w : ℂ, s ≤ ‖w‖ → P.eval z' w ≠ 0)
+    (hQout : ∀ w : ℂ, s ≤ ‖w‖ → Q.eval z' w ≠ 0)
+    {u v : ℂ → ℂ}
+    (hu : DifferentiableOn ℂ u (ball (0 : ℂ) s))
+    (hv : DifferentiableOn ℂ v (ball (0 : ℂ) s))
+    (hu0 : ∀ w ∈ ball (0 : ℂ) s, u w ≠ 0)
+    (hv0 : ∀ w ∈ ball (0 : ℂ) s, v w ≠ 0)
+    (huv : ∀ w ∈ ball (0 : ℂ) s, u w * P.eval z' w = v w * Q.eval z' w) :
+    ∀ w : ℂ, P.eval z' w = Q.eval z' w := by
+  have key : P.toPoly z' = Q.toPoly z' := by
+    refine Polynomial.eq_of_eq_mul_unit (P.toPoly_monic z') (Q.toPoly_monic z')
+      isOpen_ball ?_ ?_ (hv.div hu hu0) (fun w hw => div_ne_zero (hv0 w hw) (hu0 w hw)) ?_
+    · intro a ha
+      by_contra hna
+      rw [mem_ball_zero_iff, not_lt] at hna
+      exact hPout a hna (by rw [← WPoly.eval_toPoly]; exact ha.eq_zero)
+    · intro a ha
+      by_contra hna
+      rw [mem_ball_zero_iff, not_lt] at hna
+      exact hQout a hna (by rw [← WPoly.eval_toPoly]; exact ha.eq_zero)
+    · intro w hw
+      dsimp only
+      rw [WPoly.eval_toPoly, WPoly.eval_toPoly, div_mul_eq_mul_div,
+        eq_div_iff (hu0 w hw)]
+      linear_combination huv w hw
+  intro w
+  rw [← WPoly.eval_toPoly P z' w, key, WPoly.eval_toPoly]
+
+/-! ### §4c  Key lemma for uniqueness
+
+If `u·P = v·Q` on a polydisc with `u`, `v` nonvanishing holomorphic, then
+`P = Q` on the polydisc.  No argument principle is needed:
+
+1. for `z'` near `0`, all roots of `P(z',·)` and `Q(z',·)` lie in `ball(0,s')`
+   (§4a), so `P(z',·) = Q(z',·)` by comparing root multiplicities (§4b);
+2. hence the coefficients agree near `0`, and by the identity theorem
+   they agree on the whole connected ball `ball(0,r')`. -/
 lemma wpoly_diff_zero_of_unit_eq
     {d : ℕ} {r' s' : ℝ} (hs' : 0 < s') (hr' : 0 < r')
     {P Q : WPoly d r'} {u v : ℂ × ℂ → ℂ}
@@ -187,7 +319,47 @@ lemma wpoly_diff_zero_of_unit_eq
     (hu_unit : ∀ p ∈ Polydisc r' s', u p ≠ 0)
     (hv_unit : ∀ p ∈ Polydisc r' s', v p ≠ 0) :
     ∀ z' ∈ ball (0 : ℂ) r', ∀ w ∈ ball (0 : ℂ) s', P.eval z' w = Q.eval z' w := by
-  sorry
+  obtain ⟨δP, hδP, hP⟩ := P.eval_ne_zero_of_small hr' hs'
+  obtain ⟨δQ, hδQ, hQ⟩ := Q.eval_ne_zero_of_small hr' hs'
+  have hδ : 0 < min (min δP δQ) r' := lt_min (lt_min hδP hδQ) hr'
+  -- Step 1: coefficients agree for small `z'`
+  have hsmall : ∀ z' ∈ ball (0 : ℂ) (min (min δP δQ) r'), ∀ k : Fin d,
+      P.coeff k z' = Q.coeff k z' := by
+    intro z' hz' k
+    have hzr : z' ∈ ball (0 : ℂ) r' := ball_subset_ball (min_le_right _ _) hz'
+    have hzP : z' ∈ ball (0 : ℂ) δP :=
+      ball_subset_ball ((min_le_left _ _).trans (min_le_left _ _)) hz'
+    have hzQ : z' ∈ ball (0 : ℂ) δQ :=
+      ball_subset_ball ((min_le_left _ _).trans (min_le_right _ _)) hz'
+    have hfib := WPoly.eval_eq_of_unit_eq_fiber P Q z' (hP z' hzP) (hQ z' hzQ)
+      (u := fun w => u (z', w)) (v := fun w => v (z', w))
+      (hu_hol.comp ((differentiableOn_const _).prodMk differentiableOn_id)
+        fun w hw => ⟨hzr, hw⟩)
+      (hv_hol.comp ((differentiableOn_const _).prodMk differentiableOn_id)
+        fun w hw => ⟨hzr, hw⟩)
+      (fun w hw => hu_unit _ ⟨hzr, hw⟩) (fun w hw => hv_unit _ ⟨hzr, hw⟩)
+      (fun w hw => hUPVQ (z', w) ⟨hzr, hw⟩)
+    have hvan : ∀ w ∈ ball (0 : ℂ) s',
+        ∑ k : Fin d, (P.coeff k z' - Q.coeff k z') * w ^ (k : ℕ) = 0 := by
+      intro w _
+      rw [← WPoly.eval_sub P Q z' w, hfib w, sub_self]
+    exact sub_eq_zero.mp (poly_sum_eq_zero_of_vanish_on_ball hs' hvan k)
+  -- Step 2: identity theorem on the connected ball `ball(0,r')`
+  have hcoeff : ∀ k : Fin d, ∀ z' ∈ ball (0 : ℂ) r', P.coeff k z' = Q.coeff k z' := by
+    intro k
+    have han : AnalyticOnNhd ℂ (fun z => P.coeff k z - Q.coeff k z) (ball (0 : ℂ) r') :=
+      ((P.coeff_hol k).sub (Q.coeff_hol k)).analyticOnNhd isOpen_ball
+    have hev : (fun z => P.coeff k z - Q.coeff k z) =ᶠ[𝓝 (0 : ℂ)] 0 :=
+      Filter.eventually_of_mem (ball_mem_nhds 0 hδ) fun z hz => by
+        simp [hsmall z hz k]
+    intro z' hz'
+    have := han.eqOn_zero_of_preconnected_of_eventuallyEq_zero
+      (convex_ball _ _).isPreconnected (mem_ball_self hr') hev hz'
+    simpa [sub_eq_zero] using this
+  -- Step 3: conclude
+  intro z' hz' w _
+  rw [← sub_eq_zero, WPoly.eval_sub]
+  exact Finset.sum_eq_zero fun k _ => by rw [hcoeff k z' hz', sub_self, zero_mul]
 
 -- ============================================================
 -- §5  MAIN THEOREM STATEMENT
