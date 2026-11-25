@@ -225,8 +225,12 @@ lemma Polynomial.analyticOrderAt_eval_eq_rootMultiplicity
   have hfun : (fun w => ((Polynomial.X - Polynomial.C a) ^ m * g).eval w) =
       ((· - a) ^ m) * (fun w => g.eval w) := by
     funext w; simp
+  -- State the order of `g` with an explicit function: `Or.inr hga` alone lets
+  -- unification read `eval a g` as `(eval a) g`, i.e. the wrong `f` and `z₀`.
+  have hg0 : analyticOrderAt (fun w => g.eval w) a = 0 :=
+    analyticOrderAt_eq_zero.mpr (Or.inr hga)
   rw [hfun, analyticOrderAt_mul (by fun_prop) (g.differentiable.analyticAt a),
-    analyticOrderAt_centeredMonomial, analyticOrderAt_eq_zero.mpr (Or.inr hga), add_zero]
+    analyticOrderAt_centeredMonomial, hg0, add_zero]
 
 /-- Two monic complex polynomials whose roots all lie in an open set `U`, and
     which differ on `U` by a nonvanishing holomorphic factor, are equal. -/
@@ -293,9 +297,12 @@ lemma WPoly.eval_eq_of_unit_eq_fiber {d : ℕ} {r s : ℝ}
       rw [mem_ball_zero_iff, not_lt] at hna
       exact hQout a hna (by rw [← WPoly.eval_toPoly]; exact ha.eq_zero)
     · intro w hw
-      dsimp only
-      rw [WPoly.eval_toPoly, WPoly.eval_toPoly, div_mul_eq_mul_div,
-        eq_div_iff (hu0 w hw)]
+      -- `hv.div hu hu0` produces the Pi quotient `v / u`; unfold it with `show`
+      rw [WPoly.eval_toPoly, WPoly.eval_toPoly]
+      show P.eval z' w = v w / u w * Q.eval z' w
+      rw [div_mul_eq_mul_div, eq_div_iff (hu0 w hw)]
+-- dsimp only
+--    rw [WPoly.eval_toPoly, WPoly.eval_toPoly, div_mul_eq_mul_div, eq_div_iff (hu0 w hw)]
       linear_combination huv w hw
   intro w
   rw [← WPoly.eval_toPoly P z' w, key, WPoly.eval_toPoly]
@@ -417,10 +424,8 @@ lemma unit_eq_of_wpoly_eq
   -- - So P(z',w) = 0 for at most d values of w
   have hP_nonzero : ∀ z' ∈ ball (0 : ℂ) r', ¬ ∀ w ∈ ball (0 : ℂ) s', P.eval z' w = 0 := by
     intro z' hz' hP_zero
-    have hP_poly : ∃ p : Polynomial ℂ, p ≠ 0 ∧ ∀ w, P.eval z' w = p.eval w := by
-      refine' ⟨ Polynomial.X ^ d + ∑ k : Fin d, Polynomial.C ( P.coeff k z' ) * Polynomial.X ^ ( k : ℕ ), _, _ ⟩ <;> simp_all +decide [ Polynomial.eval_finset_sum ];
-      · refine' ne_of_apply_ne ( fun p => p.coeff d ) _ ; simp +decide [ Polynomial.coeff_eq_zero_of_natDegree_lt ];
-      · grind +locals
+    have hP_poly : ∃ p : Polynomial ℂ, p ≠ 0 ∧ ∀ w, P.eval z' w = p.eval w :=
+      ⟨P.toPoly z', (P.toPoly_monic z').ne_zero, fun w => (P.eval_toPoly z' w).symm⟩
     obtain ⟨p, hp_ne_zero, hp_eval⟩ := hP_poly
     have hP_inf_roots : Set.Infinite {w : ℂ | p.eval w = 0} := by
       have hP_poly_zero : Set.Infinite (ball (0 : ℂ) s') := by

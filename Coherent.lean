@@ -1,3 +1,3 @@
-import Coherent.HolomorphicSHelf
-import Coherent.WPT_complete
-import Oka_skeleton
+import CoherentShelf.HolomorphicSHelf
+import CoherentShelf.WPT_complete
+import CoherentShelf.Oka_skeleton
