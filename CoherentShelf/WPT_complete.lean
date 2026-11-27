@@ -1,4 +1,5 @@
 import Mathlib
+import Ray.Hartogs.Osgood
 
 /-!
 # Weierstrass Preparation Theorem — Lean 4 Proof
@@ -247,8 +248,10 @@ lemma Polynomial.eq_of_eq_mul_unit {p q : Polynomial ℂ} (hp : p.Monic) (hq : q
       have hev : (fun w => p.eval w) =ᶠ[𝓝 a] (h * fun w => q.eval w) :=
         Filter.eventually_of_mem hUa fun w hw => hpq w hw
       have key := analyticOrderAt_congr hev
+      have hh_ord : analyticOrderAt h a = 0 :=
+        analyticOrderAt_eq_zero.mpr (Or.inr (hh0 a ha))
       rw [analyticOrderAt_mul (hh.analyticAt hUa) (q.differentiable.analyticAt a),
-        analyticOrderAt_eq_zero.mpr (Or.inr (hh0 a ha)), zero_add,
+        hh_ord, zero_add,
         Polynomial.analyticOrderAt_eval_eq_rootMultiplicity hp.ne_zero,
         Polynomial.analyticOrderAt_eval_eq_rootMultiplicity hq.ne_zero] at key
       exact_mod_cast key
@@ -301,8 +304,6 @@ lemma WPoly.eval_eq_of_unit_eq_fiber {d : ℕ} {r s : ℝ}
       rw [WPoly.eval_toPoly, WPoly.eval_toPoly]
       show P.eval z' w = v w / u w * Q.eval z' w
       rw [div_mul_eq_mul_div, eq_div_iff (hu0 w hw)]
--- dsimp only
---    rw [WPoly.eval_toPoly, WPoly.eval_toPoly, div_mul_eq_mul_div, eq_div_iff (hu0 w hw)]
       linear_combination huv w hw
   intro w
   rw [← WPoly.eval_toPoly P z' w, key, WPoly.eval_toPoly]
@@ -369,8 +370,174 @@ lemma wpoly_diff_zero_of_unit_eq
   exact Finset.sum_eq_zero fun k _ => by rw [hcoeff k z' hz', sub_self, zero_mul]
 
 -- ============================================================
--- §5  MAIN THEOREM STATEMENT
+-- §5  MAIN THEOREM
 -- ============================================================
+
+/-!
+## Proof plan
+
+For `z'` near `0` the slice `w ↦ f(z',w)` has no zeros on `‖w‖ = s'`.
+
+* **D (fibre factorisation)**: `f(z',w) = ∏_{a ∈ m(z')} (w - a) · h(z',w)`,
+  with `m(z')` the zeros in `ball(0,s')` and `h(z',·)` nonvanishing on the
+  closed disc (`exists_zero_factorization`).
+* **E (power sums)**: `p_j(z') = (2πi)⁻¹ ∮ w^j ∂_w f / f = ∑_{a ∈ m(z')} a^j`
+  (`ZeroFactorization.moment`); `p_j` is holomorphic in `z'`
+  (`differentiableOn_circleIntegral_param`).  With `j = 0`, `#m(z')` is a
+  continuous ℕ-valued function, hence constantly `d`.
+* **F (coefficients)**: by Newton's identities the coefficients of
+  `∏ (X - a)` are fixed polynomials in `p_1, …, p_d` (`exists_newton_coeff`),
+  hence holomorphic.  This gives the `WPoly`.
+* **G (unit)**: `u(z',w) := (2πi)⁻¹ ∮ (ζ - w)⁻¹ f(z',ζ)/P(z',ζ) dζ` equals
+  `h(z',w)` by Cauchy's formula; it is continuous and separately holomorphic,
+  hence jointly holomorphic by **Osgood's lemma** (`ray`).
+
+Every `sorry` below is an independent, self-contained lemma; the main
+theorem itself is proved from them.
+-/
+
+/-- Membership in the polydisc, as balls (definitional). -/
+lemma mem_polydisc' {r s : ℝ} {p : ℂ × ℂ} :
+    p ∈ Polydisc r s ↔ p.1 ∈ ball (0 : ℂ) r ∧ p.2 ∈ ball (0 : ℂ) s := Iff.rfl
+
+/-! ### §5.1  One-variable ingredients -/
+
+/-- Strengthened version of `isolated_zero_gives_avoiding_circle`:
+    the only zero of `g` in `closedBall(0,s)` is `0`. -/
+lemma isolated_zero_punctured_disc
+    {g : ℂ → ℂ} {S : ℝ} (hS : 0 < S)
+    (hg : DifferentiableOn ℂ g (ball (0 : ℂ) S))
+    (hg_ne : ¬ ∀ᶠ w in 𝓝 0, g w = 0) :
+    ∃ s ∈ Ioo 0 S, ∀ w : ℂ, w ≠ 0 → ‖w‖ ≤ s → g w ≠ 0 := by
+  obtain h | h := (hg.analyticAt (ball_mem_nhds 0 hS)).eventually_eq_zero_or_eventually_ne_zero
+  · exact absurd h hg_ne
+  · obtain ⟨δ, hδ, hball⟩ := Metric.mem_nhdsWithin_iff.mp h
+    refine ⟨min (δ / 2) (S / 2), ⟨by positivity, by linarith [min_le_right (δ / 2) (S / 2)]⟩,
+      fun w hw0 hws => hball ⟨?_, hw0⟩⟩
+    rw [mem_ball_zero_iff]
+    linarith [min_le_left (δ / 2) (S / 2)]
+
+/-- Data of a fibrewise zero factorisation `g(w) = ∏_{a∈m} (w - a) · h(w)`. -/
+structure ZeroFactorization (g : ℂ → ℂ) (s S : ℝ) (m : Multiset ℂ) (h : ℂ → ℂ) : Prop where
+  mem_ball : ∀ a ∈ m, a ∈ ball (0 : ℂ) s
+  hol      : DifferentiableOn ℂ h (ball (0 : ℂ) S)
+  ne_zero  : ∀ w ∈ closedBall (0 : ℂ) s, h w ≠ 0
+  eq       : ∀ w ∈ ball (0 : ℂ) S, g w = (m.map fun a => w - a).prod * h w
+
+/-- **[TODO L1]** Extract the zeros inside `ball(0,s)`.
+    Hint: `MeromorphicOn.extract_zeros_poles` (FactorizedRational.lean);
+    `g ≢ 0` because it does not vanish on the sphere. -/
+lemma exists_zero_factorization {g : ℂ → ℂ} {s S : ℝ} (hs : 0 < s) (hsS : s < S)
+    (hg : DifferentiableOn ℂ g (ball (0 : ℂ) S))
+    (hsph : ∀ w ∈ sphere (0 : ℂ) s, g w ≠ 0) :
+    ∃ (m : Multiset ℂ) (h : ℂ → ℂ), ZeroFactorization g s S m h := by
+  sorry
+
+/-- **[TODO L1b]** Generalised argument principle (k-th moment).
+    Hint: `logDeriv` of the product, `circleIntegral.integral_sub_inv_of_mem_ball`
+    / Cauchy's formula for `w^k/(w-a)`, Cauchy's theorem for `w^k h'/h`. -/
+lemma ZeroFactorization.moment {g h : ℂ → ℂ} {s S : ℝ} {m : Multiset ℂ}
+    (hF : ZeroFactorization g s S m h) (hs : 0 < s) (hsS : s < S) (k : ℕ) :
+    (∮ w in C(0, s), w ^ k * (deriv g w / g w)) =
+      (2 * Real.pi * I : ℂ) * (m.map fun a => a ^ k).sum := by
+  sorry
+
+/-- **[TODO L1c]** The multiplicity in `m` is the analytic order.
+    Hint: `analyticOrderAt_mul`, `analyticOrderAt_centeredMonomial`. -/
+lemma ZeroFactorization.analyticOrderAt_eq [DecidableEq ℂ] {g h : ℂ → ℂ} {s S : ℝ}
+    {m : Multiset ℂ} (hF : ZeroFactorization g s S m h) (hsS : s < S)
+    {a : ℂ} (ha : a ∈ ball (0 : ℂ) s) :
+    analyticOrderAt g a = m.count a := by
+  sorry
+
+/-- **[TODO L4]** A continuous ℕ-valued function on a preconnected set is constant.
+    Hint: `IsPreconnected.constant` with `DiscreteTopology ℕ`, after showing
+    `ContinuousOn N U` from the continuity of its cast. -/
+lemma natCast_eq_of_continuousOn {U : Set ℂ} (hU : IsPreconnected U) {N : ℂ → ℕ}
+    (hN : ContinuousOn (fun z => (N z : ℂ)) U) {a b : ℂ} (ha : a ∈ U) (hb : b ∈ U) :
+    N a = N b := by
+  sorry
+
+/-! ### §5.2  Parametric circle integrals -/
+
+/-- **[TODO L2]** Holomorphy of a parametric circle integral.
+    Hint: `Mathlib/Analysis/Calculus/ParametricCircleIntegral.lean`, with the
+    derivative bound from Cauchy estimates, or Fubini + Cauchy's formula. -/
+lemma differentiableOn_circleIntegral_param {F : ℂ → ℂ → ℂ} {U : Set ℂ} (hU : IsOpen U)
+    {ρ : ℝ} (hρ : 0 < ρ)
+    (hcont : ContinuousOn (fun p : ℂ × ℂ => F p.1 p.2) (U ×ˢ sphere (0 : ℂ) ρ))
+    (hhol : ∀ w ∈ sphere (0 : ℂ) ρ, DifferentiableOn ℂ (fun z => F z w) U) :
+    DifferentiableOn ℂ (fun z => ∮ w in C(0, ρ), F z w) U := by
+  sorry
+
+/-- **[TODO L2']** Continuity of a parametric circle integral (compact circle,
+    uniform continuity on `{x} × sphere`). -/
+lemma continuousOn_circleIntegral_param {X : Type*} [TopologicalSpace X]
+    {F : X → ℂ → ℂ} {U : Set X} {ρ : ℝ} (hρ : 0 ≤ ρ)
+    (hcont : ContinuousOn (fun p : X × ℂ => F p.1 p.2) (U ×ˢ sphere (0 : ℂ) ρ)) :
+    ContinuousOn (fun x => ∮ w in C(0, ρ), F x w) U := by
+  sorry
+
+/-! ### §5.3  Two-variable ingredients -/
+
+/-- Holomorphic on an open subset of `ℂ²` ⟹ analytic (Osgood, from `ray`). -/
+lemma analyticOnNhd_of_differentiableOn_prod {f : ℂ × ℂ → ℂ} {s : Set (ℂ × ℂ)}
+    (hs : IsOpen s) (hf : DifferentiableOn ℂ f s) : AnalyticOnNhd ℂ f s := by
+  refine osgood hs hf.continuousOn (fun z0 z1 hz => ?_) (fun z0 z1 hz => ?_)
+  · have hU : IsOpen {z : ℂ | (z, z1) ∈ s} :=
+      hs.preimage (continuous_id.prodMk continuous_const)
+    refine DifferentiableOn.analyticAt (s := {z : ℂ | (z, z1) ∈ s}) ?_ (hU.mem_nhds hz)
+    exact hf.comp (differentiableOn_id.prodMk (differentiableOn_const z1)) fun z hz => hz
+  · have hU : IsOpen {z : ℂ | (z0, z) ∈ s} :=
+      hs.preimage (continuous_const.prodMk continuous_id)
+    refine DifferentiableOn.analyticAt (s := {z : ℂ | (z0, z) ∈ s}) ?_ (hU.mem_nhds hz)
+    exact hf.comp ((differentiableOn_const z0).prodMk differentiableOn_id) fun z hz => hz
+
+/-- **[TODO L5]** `∂f/∂w` of an analytic function on `ℂ²` is analytic.
+    Hint: `AnalyticOnNhd.fderiv`, and
+    `deriv (fun w => f (z, w)) w = fderiv ℂ f (z, w) (0, 1)` by the chain rule. -/
+lemma analyticOnNhd_deriv_snd {f : ℂ × ℂ → ℂ} {s : Set (ℂ × ℂ)} (hs : IsOpen s)
+    (hf : AnalyticOnNhd ℂ f s) :
+    AnalyticOnNhd ℂ (fun p : ℂ × ℂ => deriv (fun w => f (p.1, w)) p.2) s := by
+  sorry
+
+/-- Joint continuity of a Weierstrass polynomial. -/
+lemma WPoly.continuousOn_eval {d : ℕ} {r : ℝ} (P : WPoly d r) :
+    ContinuousOn (fun p : ℂ × ℂ => P.eval p.1 p.2) (ball (0 : ℂ) r ×ˢ univ) := by
+  unfold WPoly.eval
+  refine (continuous_snd.pow d).continuousOn.add (continuousOn_finsetSum _ fun k _ => ?_)
+  exact ((P.coeff_hol k).continuousOn.comp continuousOn_fst fun p hp => hp.1).mul
+    (continuous_snd.pow _).continuousOn
+
+/-! ### §5.4  Algebra: Newton's identities -/
+
+/-- **[TODO L3]** Coefficients of `∏ (X - a)` are universal polynomials in the
+    power sums `p_1, …, p_d`.  Hint: `MvPolynomial.mul_esymm_eq_sum`
+    (NewtonIdentities.lean) and `Multiset.prod_X_sub_C_coeff`; in
+    characteristic 0 solve `k e_k = ∑ (-1)^(i-1) e_(k-i) p_i` recursively. -/
+lemma exists_newton_coeff (d : ℕ) :
+    ∃ Φ : Fin d → MvPolynomial (Fin d) ℂ, ∀ m : Multiset ℂ, Multiset.card m = d →
+      ∀ k : Fin d, ((m.map fun a => Polynomial.X - Polynomial.C a).prod).coeff k =
+        MvPolynomial.eval (fun j : Fin d => (m.map fun a => a ^ ((j : ℕ) + 1)).sum) (Φ k) := by
+  sorry
+
+/-- **[TODO L3']** A polynomial expression in holomorphic functions is holomorphic.
+    Hint: `MvPolynomial.induction_on`. -/
+lemma differentiableOn_mvPolynomial_eval {n : ℕ} (Φ : MvPolynomial (Fin n) ℂ)
+    {q : Fin n → ℂ → ℂ} {U : Set ℂ} (hq : ∀ j, DifferentiableOn ℂ (q j) U) :
+    DifferentiableOn ℂ (fun z => MvPolynomial.eval (fun j => q j z) Φ) U := by
+  sorry
+
+/-- **[TODO L7]** `∏ (w - a)` written with the coefficients of `∏ (X - a)`.
+    Hint: `Polynomial.Monic.as_sum`, `natDegree_multiset_prod_X_sub_C_eq_card`,
+    `Polynomial.eval_multiset_prod`, `Fin.sum_univ_eq_sum_range`. -/
+lemma multiset_prod_sub_eq {d : ℕ} (m : Multiset ℂ) (hm : Multiset.card m = d) (w : ℂ) :
+    (m.map fun a => w - a).prod =
+      w ^ d + ∑ k : Fin d,
+        ((m.map fun a => Polynomial.X - Polynomial.C a).prod).coeff k * w ^ (k : ℕ) := by
+  sorry
+
+/-! ### §5.5  Main theorem -/
 
 /-- `f` is regular of order `d` in the `w`-direction. -/
 def IsRegularOrder (f : ℂ × ℂ → ℂ) (d : ℕ) : Prop :=
@@ -389,21 +556,229 @@ theorem weierstrass_preparation
       (∀ z' ∈ ball (0 : ℂ) r', ∀ w ∈ sphere (0 : ℂ) s', f (z', w) ≠ 0) ∧
       ∀ p ∈ Polydisc r' s',
         f p = u p * P.eval p.1 p.2 := by
-  -- STEP A: The slice g := w ↦ f(0,w) is analytic and has isolated zeros
-  have hg_hol : DifferentiableOn ℂ (fun w => f (0, w)) (ball (0 : ℂ) S) := by
-    exact hf.comp (DifferentiableOn.prodMk (differentiableOn_const _) differentiableOn_id)
+  classical
+  -- STEP A: the slice `w ↦ f(0,w)` is holomorphic and not locally zero
+  have hg_hol : DifferentiableOn ℂ (fun w => f (0, w)) (ball (0 : ℂ) S) :=
+    hf.comp (DifferentiableOn.prodMk (differentiableOn_const _) differentiableOn_id)
       (fun w hw => ⟨mem_ball_self hR, hw⟩)
-  have hg_ne_zero : ¬ ∀ᶠ w in nhds 0, f (0, w) = 0 := by
-    rw [← analyticOrderAt_eq_top]; rw [hreg]; exact ENat.coe_ne_top d
-  -- STEP B: Pick s' so that f(0, w) ≠ 0 on |w| = s'
-  obtain ⟨s', ⟨hs'_pos, hs'_lt⟩, hf0_nonvan⟩ :=
-    isolated_zero_gives_avoiding_circle hS hg_hol hg_ne_zero
-  -- STEP C: Find r' so that f(z', w) ≠ 0 on |z'|<r', |w|=s'
-  obtain ⟨r', hr'_pos, _, hf_nonvan⟩ :=
+  have hreg' : analyticOrderAt (fun w => f (0, w)) 0 = d := hreg
+  have hg_ne_zero : ¬ ∀ᶠ w in 𝓝 0, f (0, w) = 0 := by
+    rw [← analyticOrderAt_eq_top, hreg']; exact ENat.coe_ne_top d
+  -- STEP B: radius `s'` with `0` the only zero of `f(0,·)` in `closedBall(0,s')`
+  obtain ⟨s', ⟨hs'_pos, hs'_lt⟩, hB⟩ := isolated_zero_punctured_disc hS hg_hol hg_ne_zero
+  have hf0_nonvan : ∀ w ∈ sphere (0 : ℂ) s', f (0, w) ≠ 0 := by
+    intro w hw
+    have hw' : ‖w‖ = s' := mem_sphere_zero_iff_norm.mp hw
+    refine hB w ?_ hw'.le
+    rintro rfl
+    simp at hw'
+    linarith
+  -- STEP C: radius `r'` keeping the circle free of zeros
+  obtain ⟨r', hr'_pos, hr'R, hf_nonvan⟩ :=
     slice_nonvanish_near_zero hs'_pos hs'_lt hR hf.continuousOn hf0_nonvan
-  -- STEP D-F: Construct P, u, verify factorisation
-  -- This requires the argument principle and Newton's identities.
-  sorry
+  have hsub2 : ball (0 : ℂ) r' ×ˢ sphere (0 : ℂ) s' ⊆ Polydisc R S := fun q hq =>
+    ⟨ball_subset_ball hr'R hq.1,
+      (sphere_subset_closedBall.trans (closedBall_subset_ball hs'_lt)) hq.2⟩
+  have hfa : AnalyticOnNhd ℂ f (Polydisc R S) :=
+    analyticOnNhd_of_differentiableOn_prod (isOpen_polydisc R S) hf
+  have hslice : ∀ z' ∈ ball (0 : ℂ) r',
+      DifferentiableOn ℂ (fun w => f (z', w)) (ball (0 : ℂ) S) := fun z' hz' =>
+    hf.comp ((differentiableOn_const _).prodMk differentiableOn_id)
+      fun w hw => ⟨ball_subset_ball hr'R hz', hw⟩
+  -- STEP D: fibrewise zero factorisation
+  have hfac : ∀ z' ∈ ball (0 : ℂ) r', ∃ (m : Multiset ℂ) (h : ℂ → ℂ),
+      ZeroFactorization (fun w => f (z', w)) s' S m h := fun z' hz' =>
+    exists_zero_factorization hs'_pos hs'_lt (hslice z' hz') (hf_nonvan z' hz')
+  choose! m h hF using hfac
+  have hprod_ne : ∀ z' ∈ ball (0 : ℂ) r', ∀ ζ ∈ sphere (0 : ℂ) s',
+      ((m z').map fun a => ζ - a).prod ≠ 0 := by
+    intro z' hz' ζ hζ h0
+    obtain ⟨a, ha, hza⟩ := Multiset.mem_map.mp (Multiset.prod_eq_zero_iff.mp h0)
+    have h1 : ‖a‖ < s' := mem_ball_zero_iff.mp ((hF z' hz').mem_ball a ha)
+    have h2 : ‖ζ‖ = s' := mem_sphere_zero_iff_norm.mp hζ
+    rw [sub_eq_zero] at hza
+    rw [hza] at h2
+    linarith
+  -- STEP E: power sums
+  obtain ⟨p, hp_def⟩ : ∃ p : ℕ → ℂ → ℂ, ∀ j z', p j z' = (2 * Real.pi * I : ℂ)⁻¹ *
+      ∮ w in C(0, s'), w ^ j * (deriv (fun w => f (z', w)) w / f (z', w)) :=
+    ⟨_, fun _ _ => rfl⟩
+  have hp_eq : ∀ j, ∀ z' ∈ ball (0 : ℂ) r', p j z' = ((m z').map fun a => a ^ j).sum := by
+    intro j z' hz'
+    rw [hp_def, (hF z' hz').moment hs'_pos hs'_lt j, ← mul_assoc,
+      inv_mul_cancel₀ two_pi_I_ne_zero, one_mul]
+  have hfd := analyticOnNhd_deriv_snd (isOpen_polydisc R S) hfa
+  have hp_hol : ∀ j, DifferentiableOn ℂ (p j) (ball (0 : ℂ) r') := by
+    intro j
+    have key : DifferentiableOn ℂ (fun z' => ∮ w in C(0, s'),
+        w ^ j * (deriv (fun w => f (z', w)) w / f (z', w))) (ball (0 : ℂ) r') := by
+      refine differentiableOn_circleIntegral_param isOpen_ball hs'_pos ?_ ?_
+      · exact (continuous_snd.pow j).continuousOn.mul
+          ((hfd.continuousOn.mono hsub2).div (hf.continuousOn.mono hsub2)
+            fun q hq => hf_nonvan q.1 hq.1 q.2 hq.2)
+      · intro w hw
+        have hd1 : DifferentiableOn ℂ (fun z => deriv (fun v => f (z, v)) w)
+            (ball (0 : ℂ) r') :=
+          hfd.differentiableOn.comp (differentiableOn_id.prodMk (differentiableOn_const w))
+            fun z hz => hsub2 ⟨hz, hw⟩
+        have hd2 : DifferentiableOn ℂ (fun z => f (z, w)) (ball (0 : ℂ) r') :=
+          hf.comp (differentiableOn_id.prodMk (differentiableOn_const w))
+            fun z hz => hsub2 ⟨hz, hw⟩
+        exact (hd1.div hd2 fun z hz => hf_nonvan z hz w hw).const_mul (w ^ j)
+    have hpj : p j = fun z' => (2 * Real.pi * I : ℂ)⁻¹ * ∮ w in C(0, s'),
+        w ^ j * (deriv (fun w => f (z', w)) w / f (z', w)) := funext fun z' => hp_def j z'
+    rw [hpj]
+    exact key.const_mul _
+  -- the zeros of `f(0,·)` in the disc: only `0`, with multiplicity `d`
+  have hF0 := hF 0 (mem_ball_self hr'_pos)
+  have hall : ∀ a ∈ m 0, a = 0 := by
+    intro a ha
+    by_contra hne
+    have ha_ball := hF0.mem_ball a ha
+    have e : f (0, a) = ((m 0).map fun b => a - b).prod * h 0 a :=
+      hF0.eq a (ball_subset_ball hs'_lt.le ha_ball)
+    have hz : f (0, a) = 0 := by
+      rw [e, Multiset.prod_eq_zero (Multiset.mem_map.mpr ⟨a, ha, sub_self a⟩), zero_mul]
+    exact hB a hne (mem_ball_zero_iff.mp ha_ball).le hz
+  have hcard0 : Multiset.card (m 0) = d := by
+    have hord : analyticOrderAt (fun w => f (0, w)) 0 = (m 0).count 0 :=
+      hF0.analyticOrderAt_eq hs'_lt (mem_ball_self hs'_pos)
+    have hcount : (m 0).count 0 = d := by
+      have := hord.symm.trans hreg'
+      exact_mod_cast this
+    rw [← hcount, Multiset.count_eq_card.mpr fun x hx => (hall x hx).symm]
+  -- the number of zeros is locally constant, hence `d` everywhere
+  have hcard : ∀ z' ∈ ball (0 : ℂ) r', Multiset.card (m z') = d := by
+    have hcont0 : ContinuousOn (fun z => ((Multiset.card (m z) : ℕ) : ℂ)) (ball (0 : ℂ) r') :=
+      (hp_hol 0).continuousOn.congr fun z hz => by rw [hp_eq 0 z hz]; simp
+    intro z' hz'
+    exact (natCast_eq_of_continuousOn (convex_ball (0 : ℂ) r').isPreconnected hcont0 hz'
+      (mem_ball_self hr'_pos)).trans hcard0
+  -- STEP F: coefficients via Newton's identities
+  obtain ⟨Φ, hΦ⟩ := exists_newton_coeff d
+  obtain ⟨c, hc_def⟩ : ∃ c : Fin d → ℂ → ℂ, ∀ k z',
+      c k z' = MvPolynomial.eval (fun j : Fin d => p ((j : ℕ) + 1) z') (Φ k) :=
+    ⟨_, fun _ _ => rfl⟩
+  have hc_hol : ∀ k, DifferentiableOn ℂ (c k) (ball (0 : ℂ) r') := fun k =>
+    (differentiableOn_mvPolynomial_eval (Φ k) fun j => hp_hol _).congr
+      fun z _ => hc_def k z
+  have hc_eq : ∀ z' ∈ ball (0 : ℂ) r', ∀ k : Fin d,
+      c k z' = ((m z').map fun a => Polynomial.X - Polynomial.C a).prod.coeff k := by
+    intro z' hz' k
+    rw [hc_def, hΦ (m z') (hcard z' hz') k]
+    congr 1
+    funext j
+    exact hp_eq _ z' hz'
+  have hc_zero : ∀ k, c k 0 = 0 := by
+    intro k
+    have hm0 : m 0 = Multiset.replicate d 0 := Multiset.eq_replicate.mpr ⟨hcard0, hall⟩
+    rw [hc_eq 0 (mem_ball_self hr'_pos) k, hm0]
+    simp [Polynomial.coeff_X_pow, k.isLt.ne]
+  let P : WPoly d r' := ⟨c, hc_hol, hc_zero⟩
+  have hPeval : ∀ z' w, P.eval z' w = w ^ d + ∑ k : Fin d, c k z' * w ^ (k : ℕ) :=
+    fun _ _ => rfl
+  have hPprod : ∀ z' ∈ ball (0 : ℂ) r', ∀ w,
+      P.eval z' w = ((m z').map fun a => w - a).prod := by
+    intro z' hz' w
+    rw [hPeval, multiset_prod_sub_eq (m z') (hcard z' hz') w]
+    congr 1
+    exact Finset.sum_congr rfl fun k _ => by rw [hc_eq z' hz' k]
+  have hP_ne : ∀ z' ∈ ball (0 : ℂ) r', ∀ ζ ∈ sphere (0 : ℂ) s', P.eval z' ζ ≠ 0 :=
+    fun z' hz' ζ hζ => by rw [hPprod z' hz' ζ]; exact hprod_ne z' hz' ζ hζ
+  -- STEP G: the unit, as a Cauchy integral
+  obtain ⟨u, hu_def⟩ : ∃ u : ℂ × ℂ → ℂ, ∀ q, u q = (2 * Real.pi * I : ℂ)⁻¹ •
+      ∮ ζ in C(0, s'), (ζ - q.2)⁻¹ • (f (q.1, ζ) / P.eval q.1 ζ) :=
+    ⟨_, fun _ => rfl⟩
+  have hu_fib : ∀ z' ∈ ball (0 : ℂ) r', ∀ w ∈ ball (0 : ℂ) s', u (z', w) = h z' w := by
+    intro z' hz' w hw
+    have hFz := hF z' hz'
+    have hcongr : EqOn (fun ζ => (ζ - w)⁻¹ • (f (z', ζ) / P.eval z' ζ))
+        (fun ζ => (ζ - w)⁻¹ • h z' ζ) (sphere (0 : ℂ) s') := by
+      intro ζ hζ
+      have hζS : ζ ∈ ball (0 : ℂ) S :=
+        (sphere_subset_closedBall.trans (closedBall_subset_ball hs'_lt)) hζ
+      have e : f (z', ζ) = ((m z').map fun a => ζ - a).prod * h z' ζ := hFz.eq ζ hζS
+      show (ζ - w)⁻¹ • (f (z', ζ) / P.eval z' ζ) = (ζ - w)⁻¹ • h z' ζ
+      rw [hPprod z' hz' ζ, e, mul_div_cancel_left₀ _ (hprod_ne z' hz' ζ hζ)]
+    have hhd : DifferentiableOn ℂ (h z') (closedBall (0 : ℂ) s') :=
+      hFz.hol.mono (closedBall_subset_ball hs'_lt)
+    rw [hu_def]
+    show (2 * Real.pi * I : ℂ)⁻¹ •
+        (∮ ζ in C(0, s'), (ζ - w)⁻¹ • (f (z', ζ) / P.eval z' ζ)) = h z' w
+    rw [circleIntegral.integral_congr hs'_pos.le hcongr, hhd.circleIntegral_sub_inv_smul hw,
+      inv_smul_smul₀ two_pi_I_ne_zero]
+  have hu_fun : u = fun q => (2 * Real.pi * I : ℂ)⁻¹ •
+      ∮ ζ in C(0, s'), (ζ - q.2)⁻¹ • (f (q.1, ζ) / P.eval q.1 ζ) := funext hu_def
+  refine ⟨r', s', hr'_pos, hs'_pos, P, u, ?_, ?_, hf_nonvan, ?_⟩
+  · -- holomorphy of `u`: continuous + separately analytic ⟹ analytic (Osgood)
+    refine (osgood (isOpen_polydisc r' s') ?_ ?_ ?_).differentiableOn
+    · -- joint continuity
+      have hc1 : Continuous fun x : (ℂ × ℂ) × ℂ => (x.1.1, x.2) := by fun_prop
+      have hcontF : ContinuousOn
+          (fun x : (ℂ × ℂ) × ℂ => (x.2 - x.1.2)⁻¹ • (f (x.1.1, x.2) / P.eval x.1.1 x.2))
+          (Polydisc r' s' ×ˢ sphere (0 : ℂ) s') := by
+        refine (((by fun_prop : Continuous fun x : (ℂ × ℂ) × ℂ => x.2 - x.1.2).continuousOn
+          ).inv₀ ?_).smul ((hf.continuousOn.comp hc1.continuousOn
+            fun x hx => hsub2 ⟨hx.1.1, hx.2⟩).div
+          (P.continuousOn_eval.comp hc1.continuousOn fun x hx => ⟨hx.1.1, trivial⟩) ?_)
+        · intro x hx h0
+          have h1 : ‖x.1.2‖ < s' := mem_ball_zero_iff.mp hx.1.2
+          have h2 : ‖x.2‖ = s' := mem_sphere_zero_iff_norm.mp hx.2
+          rw [sub_eq_zero] at h0
+          rw [h0] at h2
+          linarith
+        · intro x hx
+          exact hP_ne x.1.1 hx.1.1 x.2 hx.2
+      rw [hu_fun]
+      exact (continuousOn_circleIntegral_param hs'_pos.le hcontF).const_smul _
+    · -- analytic in `z'`
+      intro z0 z1 hz
+      obtain ⟨hz0, hz1⟩ := mem_polydisc'.mp hz
+      have hdiff : DifferentiableOn ℂ (fun z => u (z, z1)) (ball (0 : ℂ) r') := by
+        have hfun : (fun z => u (z, z1)) = fun z => (2 * Real.pi * I : ℂ)⁻¹ •
+            ∮ ζ in C(0, s'), (ζ - z1)⁻¹ • (f (z, ζ) / P.eval z ζ) :=
+          funext fun z => hu_def (z, z1)
+        rw [hfun]
+        refine (differentiableOn_circleIntegral_param isOpen_ball hs'_pos ?_ ?_).const_smul _
+        · refine (((by fun_prop : Continuous fun x : ℂ × ℂ => x.2 - z1).continuousOn
+            ).inv₀ ?_).smul ((hf.continuousOn.mono hsub2).div
+              (P.continuousOn_eval.mono fun x hx => ⟨hx.1, trivial⟩) ?_)
+          · intro x hx h0
+            have h1 : ‖z1‖ < s' := mem_ball_zero_iff.mp hz1
+            have h2 : ‖x.2‖ = s' := mem_sphere_zero_iff_norm.mp hx.2
+            rw [sub_eq_zero] at h0
+            rw [h0] at h2
+            linarith
+          · intro x hx
+            exact hP_ne x.1 hx.1 x.2 hx.2
+        · intro ζ hζ
+          have hd2 : DifferentiableOn ℂ (fun z => f (z, ζ)) (ball (0 : ℂ) r') :=
+            hf.comp (differentiableOn_id.prodMk (differentiableOn_const ζ))
+              fun z hz => hsub2 ⟨hz, hζ⟩
+          exact (hd2.div (P.eval_differentiableOn_fst ζ)
+            fun z hz => hP_ne z hz ζ hζ).const_smul _
+      exact hdiff.analyticAt (isOpen_ball.mem_nhds hz0)
+    · -- analytic in `w`: equals `h z0` near `z1`
+      intro z0 z1 hz
+      obtain ⟨hz0, hz1⟩ := mem_polydisc'.mp hz
+      have hh : AnalyticAt ℂ (h z0) z1 :=
+        (hF z0 hz0).hol.analyticAt (isOpen_ball.mem_nhds (ball_subset_ball hs'_lt.le hz1))
+      exact hh.congr (Filter.eventually_of_mem (isOpen_ball.mem_nhds hz1)
+        fun w hw => (hu_fib z0 hz0 w hw).symm)
+  · -- `u` does not vanish
+    intro q hq
+    obtain ⟨hq1, hq2⟩ := mem_polydisc'.mp hq
+    have hu' : u q = h q.1 q.2 := hu_fib q.1 hq1 q.2 hq2
+    rw [hu']
+    exact (hF q.1 hq1).ne_zero q.2 (ball_subset_closedBall hq2)
+  · -- the factorisation
+    intro q hq
+    obtain ⟨hq1, hq2⟩ := mem_polydisc'.mp hq
+    have e : f (q.1, q.2) = ((m q.1).map fun a => q.2 - a).prod * h q.1 q.2 :=
+      (hF q.1 hq1).eq q.2 (ball_subset_ball hs'_lt.le hq2)
+    have hu' : u (q.1, q.2) = h q.1 q.2 := hu_fib q.1 hq1 q.2 hq2
+    show f (q.1, q.2) = u (q.1, q.2) * P.eval q.1 q.2
+    rw [e, hu', hPprod q.1 hq1 q.2, mul_comm]
 
 /-
 ============================================================
